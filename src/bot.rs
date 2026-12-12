@@ -11,23 +11,45 @@ pub struct Profile {
     aggressive: u64,
     faced: u64,
     folded: u64,
+    reraises: f32,
+    steals_faced: f32,
+    street: [[f32; 4]; 4],
 }
 impl Profile {
     pub fn observe(&mut self, log: &[Entry]) {
+        // Fade old reads so a player can change gears.
+        for count in self.street.iter_mut().flatten() {
+            *count *= 0.985
+        }
+        self.steals_faced *= 0.985;
+        self.reraises *= 0.985;
+        if log.len() >= 2 && log[0].seat != YOU && matches!(log[0].action, Action::To(_)) {
+            self.steals_faced += 1.;
+            self.reraises += matches!(log[1].action, Action::To(_)) as u8 as f32;
+        }
         for e in log.iter().filter(|e| e.seat == YOU) {
+            let s = &mut self.street[e.street];
+            s[0] += 1.;
+            s[1] += matches!(e.action, Action::To(_)) as u8 as f32;
             self.decisions += 1;
             self.aggressive += matches!(e.action, Action::To(_)) as u64;
             if e.cost > 0 && (e.street > 0 || e.cost > 1) {
                 self.faced += 1;
                 self.folded += (e.action == Action::Fold) as u64;
+                s[2] += 1.;
+                s[3] += (e.action == Action::Fold) as u8 as f32;
             }
         }
     }
-    fn aggression(self) -> f32 {
-        (self.aggressive as f32 + 6.) / (self.decisions as f32 + 20.)
+    fn aggression(&self, street: usize) -> f32 {
+        let [seen, bets, ..] = self.street[street];
+        let prior = (self.aggressive as f32 + 6.) / (self.decisions as f32 + 20.);
+        (bets + prior * 12.) / (seen + 12.)
     }
-    fn folds(self) -> f32 {
-        (self.folded as f32 + 8.) / (self.faced as f32 + 20.)
+    fn folds(&self, street: usize) -> f32 {
+        let [_, _, faced, folded] = self.street[street];
+        let prior = (self.folded as f32 + 8.) / (self.faced as f32 + 20.);
+        (folded + prior * 10.) / (faced + 10.)
     }
 }
 pub struct View<'a> {
@@ -116,7 +138,7 @@ fn range(v: &View) -> Vec<Combo> {
                 let strength = (pct + draw(c.cards, board)).min(1.);
                 for e in v.log.iter().filter(|e| e.street == street) {
                     let loose = if e.seat == YOU {
-                        v.profile.aggression() - 0.3
+                        v.profile.aggression(street) - 0.3
                     } else {
                         0.
                     };
@@ -180,7 +202,20 @@ fn early(v: &View, h: &[Combo], rng: &mut Rng) -> Action {
     sizes.dedup();
     let mut ev = vec![0.; sizes.len()];
     let (mut mass, mut wins) = (0., 0.);
-    let tendency = v.profile.folds() - 0.4;
+    let street = n.saturating_sub(2);
+    let tendency = v.profile.folds(street) - 0.4;
+    let is_button = v.log.is_empty();
+    let pressure = (v.profile.reraises + 2.) / (v.profile.steals_faced + 12.);
+    if is_button && o.high > 4 {
+        let threshold = 11.4 + 4.5 * pressure - 4. * tendency;
+        let weak = ((threshold - pre(v.hole)) / 4. + 0.36).clamp(0., 0.94);
+        if rng.f32() < weak {
+            return Action::Fold;
+        }
+        if o.high <= 20 && pre(v.hole) > 16. && rng.f32() < 0.6 {
+            return Action::To(o.high);
+        }
+    }
     let samples = if n == 0 { 10 } else { 6 };
     for (idx, c) in h.iter().enumerate() {
         if c.cards.iter().any(|k| v.hole.contains(k)) {
@@ -216,12 +251,13 @@ fn early(v: &View, h: &[Combo], rng: &mut Rng) -> Action {
         }
     }
     let equity = wins / mass;
+    let in_position = v.log.first().is_none_or(|e| e.seat != YOU);
     let real = if o.high == o.target {
         1.
     } else if n == 0 {
-        0.85
+        if in_position { 0.91 } else { 0.81 }
     } else {
-        0.93
+        if in_position { 0.97 } else { 0.90 }
     };
     let call = equity * real * (pot + cost) - cost;
     let mut best = if call >= 0. || cost == 0. {
@@ -231,10 +267,17 @@ fn early(v: &View, h: &[Combo], rng: &mut Rng) -> Action {
     };
     let mut top = call.max(0.);
     if o.can_raise() {
-        let bluff = equity < 0.44
-            && rng.f32() < (0.10 + tendency * 0.38 + draw(v.hole, v.board) * 0.5).clamp(0.02, 0.48);
-        let value = equity > 0.56 && rng.f32() > 0.12;
-        let open = n == 0 && o.target == 2 && cost > 0. && rng.f32() < 0.78;
+        let bluff = equity < 0.48
+            && rng.f32()
+                < (0.13 + tendency * 0.55 + draw(v.hole, v.board) * 0.6).clamp(0.015, 0.58);
+        let trap = if cost == 0. {
+            0.08 + 0.25 * v.profile.aggression(street)
+        } else {
+            0.065
+        };
+        let value = equity > 0.56 + tendency * 0.06 && rng.f32() > trap;
+        let open =
+            is_button && rng.f32() < (0.77 + 0.25 * tendency - 0.36 * pressure).clamp(0.3, 0.95);
         for (t, score) in sizes.into_iter().zip(ev) {
             let score = score / mass + pot * (rng.f32() - 0.5) * 0.04;
             if (value || bluff || open) && score > top {
