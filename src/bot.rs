@@ -256,8 +256,10 @@ fn early(v: &View, h: &[Combo], rng: &mut Rng) -> Action {
         1.
     } else if n == 0 {
         if in_position { 0.91 } else { 0.81 }
+    } else if in_position {
+        0.97
     } else {
-        if in_position { 0.97 } else { 0.90 }
+        0.90
     };
     let call = equity * real * (pot + cost) - cost;
     let mut best = if call >= 0. || cost == 0. {

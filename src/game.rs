@@ -9,7 +9,7 @@ pub const YOU: usize = 0;
 pub const AI: usize = 1;
 pub const STREETS: [&str; 4] = ["preflop", "flop", "turn", "river"];
 pub fn bb(n: Chips) -> String {
-    if n % 2 == 0 {
+    if n.is_multiple_of(2) {
         (n / 2).to_string()
     } else {
         format!("{}.5", n / 2)
@@ -173,7 +173,15 @@ impl Hand {
             cost: o.cost,
             pot: o.pot,
             total: self.committed[who],
-            description: desc,
+            description: if who == YOU {
+                desc.replace("raises", "raise")
+                    .replace("calls", "call")
+                    .replace("folds", "fold")
+                    .replace("bets", "bet")
+                    .replace("checks", "check")
+            } else {
+                desc
+            },
         });
         if close {
             if self.street == 3 || self.stack.contains(&0) {

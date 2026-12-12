@@ -146,7 +146,7 @@ impl Session {
         };
         (self.save.net + current) as f64 / 2.
     }
-    pub fn next(&mut self) -> io::Result<()> {
+    pub fn next_hand(&mut self) -> io::Result<()> {
         let mut end = self.hand.payout();
         let mut profile = self.save.profile;
         profile.observe(&self.hand.log);
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(row["outcome"]["ai_cards"], Value::Null);
         assert_eq!(row["outcome"]["your_net_bb"], 1.);
         assert_eq!(row["decisions"][0]["board"], "");
-        s.next().unwrap();
+        s.next_hand().unwrap();
         assert_eq!(s.net(), 1.);
         assert_eq!(s.hand.dealer, AI);
         drop(s);
