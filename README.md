@@ -2,18 +2,7 @@
 
 Play heads-up no-limit Texas Hold’em against one local opponent. A hand fits in a 45 × 11 terminal. The table stays quiet while you play. Afterward, step through your choices or give a coach a single decision with the outcome hidden.
 
-```text
-$ range
-
-#018    river                      pot 30 bb
-board   K♠  9♥  6♥  2♣  3♦
-you     K♣  Q♠                         90 bb
-ai ·    bets 10                        80 bb
-
-› [f]old   [c]all 10   [r]aise  ▌
-
-? help    h history    m mark    q quit
-```
+![Range on the river. You hold jacks full of fives and face a 7 bb bet with 21 bb in the pot. Press F to fold, C to call, or R to raise.](docs/gameplay.png)
 
 ## Play
 
