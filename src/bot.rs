@@ -145,7 +145,9 @@ fn range(v: &View) -> Vec<Combo> {
                     let pressure = (e.cost as f32 / e.pot as f32).min(2.);
                     let likelihood = match e.action {
                         Action::To(t) => {
-                            let size = (t as f32 / e.pot as f32).min(4.);
+                            // The size signal is the increment over a call, divided
+                            // by the pot after that call, not the street total.
+                            let size = (e.raise_by as f32 / (e.pot + e.cost) as f32).min(4.);
                             let cutoff = if street == 0 && t <= 6 {
                                 0.38
                             } else {
@@ -201,6 +203,7 @@ fn early(v: &View, h: &[Combo], rng: &mut Rng) -> Action {
     }
     sizes.dedup();
     let mut ev = vec![0.; sizes.len()];
+    let mut response = vec![(0., 0.); sizes.len()];
     let (mut mass, mut wins) = (0., 0.);
     let street = n.saturating_sub(2);
     let tendency = v.profile.folds(street) - 0.4;
@@ -216,7 +219,22 @@ fn early(v: &View, h: &[Combo], rng: &mut Rng) -> Action {
             return Action::To(o.high);
         }
     }
-    let samples = if n == 0 { 10 } else { 6 };
+    // On the turn integrate every legal river for every plausible holding.
+    // Cache our 46 showdown scores once, before removing the opponent's pair.
+    let mut river_values = [Value([0; 6]); 52];
+    if n == 4 {
+        for &r in &deck {
+            board[4] = r;
+            river_values[r as usize] = value(v.hole, &board)
+        }
+    }
+    let samples = if n == 4 {
+        0
+    } else if n == 0 {
+        14
+    } else {
+        24
+    };
     for (idx, c) in h.iter().enumerate() {
         if c.cards.iter().any(|k| v.hole.contains(k)) {
             continue;
@@ -239,16 +257,44 @@ fn early(v: &View, h: &[Combo], rng: &mut Rng) -> Action {
             let cmp = value(v.hole, &board).cmp(&value(c.cards, &board));
             eq += 0.5 + 0.5 * (cmp as i8 as f32);
         }
-        eq /= samples as f32;
+        if n == 4 {
+            for &r in &deck {
+                if c.cards.contains(&r) {
+                    continue;
+                }
+                board[4] = r;
+                let cmp = river_values[r as usize].cmp(&value(c.cards, &board));
+                eq += 0.5 + 0.5 * (cmp as i8 as f32);
+            }
+            eq /= (deck.len() - 2) as f32;
+        } else {
+            eq /= samples as f32;
+        }
         wins += w * eq;
         let strength = (idx as f32 / h.len() as f32 + draw(c.cards, v.board)).min(1.);
-        for (&t, total) in sizes.iter().zip(&mut ev) {
+        for ((&t, total), (fold_ev, defend_ev)) in sizes.iter().zip(&mut ev).zip(&mut response) {
             let more = (t - o.target) as f32;
-            let threshold = 0.22 + 0.65 * more / (pot + cost + more) + tendency * 0.75;
+            let threshold = 0.20 + 0.78 * more / (pot + cost + more) + tendency * 0.85;
             let call = 0.04 + 0.94 / (1. + ((threshold - strength) * 11.).exp());
-            *total +=
-                w * ((1. - call) * pot + call * (eq * (pot + cost + 2. * more) - cost - more));
+            let called = eq * (pot + cost + 2. * more) - cost - more;
+            // One response beyond a flat call. Estimate how often this part
+            // of the range reraises, then defend or release by continuation EV.
+            let raise_size = (o.high - t) as f32;
+            let extra = raise_size.min((pot + cost + 2. * more) * 0.75);
+            let raise_freq = if extra == 0. {
+                0.
+            } else {
+                (0.04 + v.profile.aggression(street) * 0.55)
+                    * (0.20 + strength.powi(4) + 0.30 * (1. - strength))
+            };
+            *fold_ev += w * call * raise_freq * (-cost - more);
+            *defend_ev += w * call * raise_freq * (called + extra * (2. * eq - 1.));
+            *total += w * ((1. - call) * pot + call * (1. - raise_freq) * called);
         }
+    }
+    // Make one choice for the entire inferred raising range.
+    for (total, (fold, defend)) in ev.iter_mut().zip(response) {
+        *total += fold.max(defend)
     }
     let equity = wins / mass;
     let in_position = v.log.first().is_none_or(|e| e.seat != YOU);
@@ -281,7 +327,7 @@ fn early(v: &View, h: &[Combo], rng: &mut Rng) -> Action {
         let open =
             is_button && rng.f32() < (0.77 + 0.25 * tendency - 0.36 * pressure).clamp(0.3, 0.95);
         for (t, score) in sizes.into_iter().zip(ev) {
-            let score = score / mass + pot * (rng.f32() - 0.5) * 0.04;
+            let score = score / mass + pot * (rng.f32() - 0.5) * 0.09;
             if (value || bluff || open) && score > top {
                 top = score;
                 best = Action::To(t)

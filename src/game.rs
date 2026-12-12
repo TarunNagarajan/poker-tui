@@ -36,6 +36,7 @@ pub struct Entry {
     pub cost: Chips,
     pub pot: Chips,
     pub total: Chips,
+    pub raise_by: Chips,
     pub description: String,
 }
 #[derive(Debug, Clone, Copy)]
@@ -173,6 +174,7 @@ impl Hand {
             cost: o.cost,
             pot: o.pot,
             total: self.committed[who],
+            raise_by: self.committed[who].saturating_sub(o.target),
             description: if who == YOU {
                 desc.replace("raises", "raise")
                     .replace("calls", "call")
@@ -215,6 +217,35 @@ impl Hand {
 mod tests {
     use super::{Action::*, *};
     const CARDS: [u8; 9] = [10, 23, 30, 12, 3, 4, 5, 6, 7];
+    #[test]
+    fn random_betting_sequences_preserve_chips() {
+        let mut rng = fastrand::Rng::with_seed(173);
+        for _ in 0..10000 {
+            let n = rng.u16(1..400);
+            let mut cards: [u8; 52] = std::array::from_fn(|i| i as u8);
+            rng.shuffle(&mut cards);
+            let mut h = Hand::new(
+                [n, 400 - n],
+                rng.usize(0..2),
+                cards[..9].try_into().unwrap(),
+            );
+            while h.result.is_none() {
+                let o = h.options();
+                assert!(o.cost <= h.stack[h.actor]);
+                let action = match rng.u8(0..10) {
+                    0 if o.cost > 0 => Fold,
+                    1..=3 if o.can_raise() => To(rng.u16(o.low..=o.high)),
+                    _ => Match,
+                };
+                h.act(action).unwrap();
+                assert!(h.log.len() < 410);
+            }
+            assert_eq!(h.payout().iter().sum::<Chips>(), 400);
+            if matches!(h.result, Some(Outcome::Showdown(_))) {
+                assert_eq!(h.start[0] - h.stack[0], h.start[1] - h.stack[1]);
+            }
+        }
+    }
     #[test]
     fn limp_keeps_big_blind_option_and_action_reverses() {
         let mut h = Hand::new(START, YOU, CARDS);

@@ -133,7 +133,7 @@ enum Mode {
     Ranks,
     History(usize),
     Raise(Chips, String),
-    Review,
+    Review(usize),
 }
 #[derive(Default)]
 struct App {
@@ -205,27 +205,49 @@ impl App {
                 l[10] = format!("{D}Pot before action   ↑ ↓ scroll  esc back");
                 return lines;
             }
-            Mode::Review => {
+            Mode::Review(index) => {
                 l[1] = row(
                     "review",
                     &format!("#{:03}", s.number()),
                     &format!("net {:+} bb", s.net()),
                 );
-                if let Some(e) = h.log.iter().rev().find(|e| e.seat == YOU && e.cost > 0) {
-                    l[3] = format!("{L}{}   {W}your last priced decision", STREETS[e.street]);
-                    l[4] = format!("Pot {} bb   /   call {} bb", bb(e.pot), bb(e.cost));
-                    l[5] = format!(
-                        "{V}Break-even equity    {:.1}%",
-                        100. * e.cost as f64 / (e.cost + e.pot) as f64
+                let spots: Vec<_> = h.log.iter().filter(|e| e.seat == YOU).collect();
+                if let Some(e) = spots.get(index) {
+                    let board = &h.board()[..[0, 3, 4, 5][e.street]];
+                    l[2] = row(
+                        STREETS[e.street],
+                        &cards(board),
+                        &format!("{}/{}", index + 1, spots.len()),
                     );
-                    l[6] = format!("{D}Assumes no more betting after a call.");
-                    l[8] = "Which worse hands would bet that size?".into();
+                    let made = if board.is_empty() {
+                        String::new()
+                    } else {
+                        value(h.holes[YOU], board).name()
+                    };
+                    l[3] = row("you", &cards(&h.holes[YOU]), &made);
+                    l[4] = format!("Pot {} bb   /   call {} bb", bb(e.pot), bb(e.cost));
+                    l[5] = format!("{L}You {}", e.description);
+                    if let Action::To(_) = e.action {
+                        let risk = e.cost + e.raise_by;
+                        l[7] = format!(
+                            "{V}Pure bluff needs {:.1}% folds",
+                            100. * risk as f64 / (e.pot + risk) as f64
+                        );
+                        l[8] = format!("{D}Which better hands might fold here?");
+                    } else if e.cost > 0 {
+                        l[7] = format!(
+                            "{V}Call needs {:.1}% equity",
+                            100. * e.cost as f64 / (e.cost + e.pot) as f64
+                        );
+                        l[8] = format!("{D}Assuming no more betting after the call.");
+                    } else {
+                        l[7] = "What would call a half-pot bet?".into();
+                        l[8] = format!("{D}Name one weaker and one stronger hand.");
+                    }
                 } else {
-                    l[3] = "Which weaker hands would call a bet?".into();
-                    l[5] = "A half-pot bluff needs folds one third".into();
-                    l[6] = "of the time if it always loses when called.".into();
+                    l[3] = "No decisions for you this hand.".into();
                 }
-                l[10] = format!("{D}range review {}          esc back", s.number());
+                l[10] = format!("{D}← → spots   range review {}   esc back", s.number());
                 return lines;
             }
             _ => (),
@@ -443,7 +465,21 @@ impl App {
                     self.mode = Mode::Ranks
                 }
             }
-            Mode::Ranks | Mode::Review => {
+            Mode::Review(index) => match k {
+                Key::Left => *index = index.saturating_sub(1),
+                Key::Right => {
+                    *index = (*index + 1).min(
+                        h.log
+                            .iter()
+                            .filter(|e| e.seat == YOU)
+                            .count()
+                            .saturating_sub(1),
+                    )
+                }
+                Key::Char('v') | Key::Enter => self.mode = Mode::Table,
+                _ => (),
+            },
+            Mode::Ranks => {
                 if matches!(k, Key::Char('?' | 'v') | Key::Enter) {
                     self.mode = Mode::Table
                 }
@@ -461,7 +497,7 @@ impl App {
                     }
                     .into()
                 }
-                Key::Char('v') if h.result.is_some() => self.mode = Mode::Review,
+                Key::Char('v') if h.result.is_some() => self.mode = Mode::Review(0),
                 Key::Enter | Key::Char('n' | ' ') if h.result.is_some() => s.next_hand()?,
                 _ if h.result.is_some() => (),
                 Key::Char('c') => return Ok(Some(Action::Match)),
@@ -561,7 +597,7 @@ mod tests {
                 Mode::Help,
                 Mode::Ranks,
                 Mode::History(0),
-                Mode::Review,
+                Mode::Review(0),
                 Mode::Table,
             ] {
                 app.mode = mode;
